@@ -27,12 +27,12 @@ import {
 } from 'lucide-react';
 import { ConsultaSummary, GeminiConfig, Patient, SegmentoAudio } from '../types';
 import { CFG_KEY, MODELO_PADRAO, PROMPT_PADRAO, RASCUNHO_KEY } from '../utils/constants';
-import { blobParaBase64, fmtTempo, mimeSeguro } from '../utils/formatters';
+import { fmtTempo, mimeSeguro } from '../utils/formatters';
 import {
   checkGeminiStatus,
   converterAudioParaMp3,
   resumirConsulta,
-  transcreverAudio,
+  transcreverBlocosWav,
 } from '../services/geminiClient';
 import { ConfigGeminiModal } from './modals/ConfigGeminiModal';
 import { ColarNotebookModal } from './modals/ColarNotebookModal';
@@ -173,7 +173,7 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
   // Check server configuration
   useEffect(() => {
     checkGeminiStatus().then((res) => {
-      setTemChaveServidor(res.hasServerKey);
+      setTemChaveServidor(res.hasServerKey || !!res.hasDeepSeekKey);
     });
   }, []);
 
@@ -225,7 +225,7 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
     );
   }
 
-  // Convert and transcribe a single 5-minute segment
+  // Convert and transcribe a single 5-minute segment in browser
   async function processarSegmentoEmSegundoPlano(
     segId: string,
     numero: number,
@@ -235,18 +235,17 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
   ) {
     atualizarSegmento(segId, { status: 'convertendo' });
     try {
-      const base64 = await blobParaBase64(blob);
-      const mime = mimeSeguro(blob.type || mimeRef.current);
-
-      // Step 1: Convert to pure MP3 format via backend ffmpeg
+      // Step 1: Convert to MP3 (local playback/download) + 16-bit PCM WAV chunks (<=60s for DeepSeek ASR)
       let mp3Blob: Blob | undefined;
       let mp3Url: string | undefined;
       let base64Mp3: string | undefined;
+      let wavChunks: { base64: string; mimeType: 'audio/wav'; durationSec: number }[] = [];
 
       try {
-        const mp3Res = await converterAudioParaMp3(base64, mime);
+        const mp3Res = await converterAudioParaMp3(blob, 'audio/webm');
         base64Mp3 = mp3Res.mp3Base64;
-        mp3Blob = base64ToBlob(base64Mp3, 'audio/mp3');
+        mp3Blob = mp3Res.mp3Blob;
+        wavChunks = mp3Res.wavChunks;
         mp3Url = URL.createObjectURL(mp3Blob);
         atualizarSegmento(segId, {
           status: 'transcrevendo',
@@ -255,14 +254,16 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
           mp3Url,
         });
       } catch (convErr: any) {
-        console.warn('Falha na conversão para MP3 do bloco:', convErr);
+        console.warn('Falha na conversão de áudio do bloco:', convErr);
         atualizarSegmento(segId, { status: 'transcrevendo' });
       }
 
-      // Step 2: Transcribe via Gemini
-      const texto = base64Mp3
-        ? await transcreverAudio(base64Mp3, 'audio/mp3', cfg, { base64, mimeType: mime })
-        : await transcreverAudio(base64, mime, cfg);
+      if (!wavChunks.length) {
+        throw new Error('Não foi possível preparar o áudio em WAV para transcrição.');
+      }
+
+      // Step 2: Transcribe via DeepSeek ASR (WAV <= 60s chunks)
+      const texto = await transcreverBlocosWav(wavChunks, cfg);
       const textoLimpo = (texto || '').trim();
 
       if (textoLimpo) {
@@ -282,7 +283,7 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
       console.error(`Erro ao processar Bloco ${numero}:`, err);
       atualizarSegmento(segId, {
         status: 'erro',
-        erroMsg: err.message || 'Erro na transcrição',
+        erroMsg: err.message || 'Falha na transcrição após 3 tentativas. Seu áudio permanece salvo no aparelho.',
       });
     }
   }
@@ -605,19 +606,16 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
       );
     }
 
-    // Process Master Full Consultation MP3
+    // Process Master Full Consultation MP3 in browser
     setProcessandoMaster(true);
     try {
       const masterType = mimeRef.current || 'audio/webm';
       const masterBlob = new Blob(masterAllChunksRef.current, { type: masterType });
 
       if (masterBlob.size > 200) {
-        const masterBase64 = await blobParaBase64(masterBlob);
-        const convRes = await converterAudioParaMp3(masterBase64, masterType);
-        const mp3Blob = base64ToBlob(convRes.mp3Base64, 'audio/mp3');
-        const mp3Url = URL.createObjectURL(mp3Blob);
-        setMasterMp3Blob(mp3Blob);
-        setMasterMp3Url(mp3Url);
+        const convRes = await converterAudioParaMp3(masterBlob, masterType);
+        setMasterMp3Blob(convRes.mp3Blob);
+        setMasterMp3Url(URL.createObjectURL(convRes.mp3Blob));
       }
     } catch (err: any) {
       console.warn('Erro ao gerar MP3 master completo:', err);
@@ -695,25 +693,14 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
     setProcessandoMaster(true);
     setStatus('Convertendo áudio enviado para MP3 e transcrevendo com IA...');
     try {
-      const base64 = await blobParaBase64(arq);
-      const mime = mimeSeguro(arq.type);
+      // Convert to MP3 (playback/download) + WAV chunks (DeepSeek ASR) in browser
+      const mp3Res = await converterAudioParaMp3(arq, mimeSeguro(arq.type));
+      const mp3Blob = mp3Res.mp3Blob;
+      setMasterMp3Blob(mp3Blob);
+      setMasterMp3Url(URL.createObjectURL(mp3Blob));
 
-      // Convert to MP3
-      let base64Mp3: string | undefined;
-      try {
-        const mp3Res = await converterAudioParaMp3(base64, mime);
-        base64Mp3 = mp3Res.mp3Base64;
-        const mp3Blob = base64ToBlob(base64Mp3, 'audio/mp3');
-        setMasterMp3Blob(mp3Blob);
-        setMasterMp3Url(URL.createObjectURL(mp3Blob));
-      } catch (convErr) {
-        console.warn('Erro ao converter arquivo para MP3:', convErr);
-      }
-
-      // Transcribe
-      const texto = base64Mp3
-        ? await transcreverAudio(base64Mp3, 'audio/mp3', cfg, { base64, mimeType: mime })
-        : await transcreverAudio(base64, mime, cfg);
+      // Transcribe via DeepSeek ASR
+      const texto = await transcreverBlocosWav(mp3Res.wavChunks, cfg);
       if (!texto || !texto.trim()) {
         setStatus('Nenhuma fala audível foi identificada no arquivo enviado.');
         return;
@@ -1077,21 +1064,24 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
                       )}
 
                       {/* Retry button if error */}
-                      {seg.status === 'erro' && seg.blobWebm && (
+                      {seg.status === 'erro' && (seg.mp3Blob || seg.blobWebm) && (
                         <button
-                          onClick={() =>
-                            processarSegmentoEmSegundoPlano(
-                              seg.id,
-                              seg.numero,
-                              seg.tempoInicio,
-                              seg.tempoFim,
-                              seg.blobWebm!
-                            )
-                          }
-                          className="flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-semibold text-red-600 hover:bg-red-50 border border-red-200 transition-colors"
+                          onClick={() => {
+                            if (seg.blobWebm || seg.mp3Blob) {
+                              processarSegmentoEmSegundoPlano(
+                                seg.id,
+                                seg.numero,
+                                seg.tempoInicio,
+                                seg.tempoFim,
+                                seg.blobWebm || seg.mp3Blob!
+                              );
+                            }
+                          }}
+                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 transition-all shadow-2xs"
+                          title="Tentar transcrever este bloco de áudio novamente"
                         >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>Tentar</span>
+                          <RefreshCw className="w-3.5 h-3.5 text-red-600" />
+                          <span>Transcrever de novo</span>
                         </button>
                       )}
                     </div>
@@ -1101,6 +1091,12 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
                   {aberto && seg.transcricao && (
                     <div className="mt-2.5 pt-2.5 border-t border-slate-100 bg-slate-50 rounded-lg p-2.5 text-xs text-slate-700 font-mono leading-relaxed whitespace-pre-wrap">
                       {seg.transcricao}
+                    </div>
+                  )}
+
+                  {seg.status === 'erro' && seg.erroMsg && (
+                    <div className="mt-2 text-xs text-red-700 bg-red-50/80 border border-red-200 rounded-lg px-2.5 py-1.5">
+                      {seg.erroMsg}
                     </div>
                   )}
                 </div>
