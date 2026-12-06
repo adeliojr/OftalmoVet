@@ -19,6 +19,9 @@ export const Header: React.FC = () => {
             <span className="px-2 py-0.5 text-xs font-semibold uppercase tracking-wider bg-blue-50 text-blue-700 rounded-md border border-blue-200/60">
               HVA
             </span>
+            <span className="px-2 py-0.5 text-xs font-bold bg-emerald-50 text-emerald-700 rounded-md border border-emerald-200/80">
+              2.0
+            </span>
           </div>
           <p className="text-xs md:text-sm text-slate-500 font-medium">
             Hospital Veterinário de Araçatuba · Sistema Integrado com Transcrição Inteligente
