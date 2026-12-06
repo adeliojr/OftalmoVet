@@ -1,25 +1,36 @@
 import { ComplementaryExamData, ConsultaSummary, EyeExamData, GeminiConfig, Patient } from '../types';
-import { converterParaMp3Browser, WavChunk } from '../utils/audioEncoder';
 
 export async function checkGeminiStatus(): Promise<{
   hasServerKey: boolean;
-  hasDeepSeekKey?: boolean;
   defaultModel: string;
+  transcribeModel?: string;
 }> {
   try {
     const res = await fetch('/api/gemini/status');
     if (res.ok) {
       return await res.json();
     }
-  } catch (e) {
+  } catch {
     // offline or static fallback
   }
-  return { hasServerKey: false, hasDeepSeekKey: false, defaultModel: 'gemini-3.8-flash' };
+  return { hasServerKey: false, defaultModel: 'gemini-3.5-flash' };
+}
+
+export function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const res = String(reader.result || '');
+      resolve(res.includes(',') ? res.split(',')[1] : res);
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
 }
 
 export async function transcreverAudio(
   audioBase64: string,
-  mimeType = 'audio/wav',
+  mimeType = 'audio/webm',
   cfg: GeminiConfig
 ): Promise<string> {
   const delays = [0, 2000, 5000];
@@ -43,8 +54,8 @@ export async function transcreverAudio(
         headers,
         body: JSON.stringify({
           audioBase64,
-          mimeType: mimeType || 'audio/mp3',
-          model: cfg.modelo || 'gemini-3.5-transcribe',
+          mimeType: mimeType || 'audio/webm',
+          model: 'gemini-3.5-transcribe',
         }),
       });
 
@@ -56,7 +67,6 @@ export async function transcreverAudio(
       const data = await res.json().catch(() => ({}));
       const erroMsg = data.error || `Falha na transcrição (HTTP ${res.status})`;
 
-      // Se for 400, 401 ou 403, interrompe retries imediatamente
       if (res.status === 400 || res.status === 401 || res.status === 403) {
         throw new Error(erroMsg);
       }
@@ -74,36 +84,10 @@ export async function transcreverAudio(
   throw ultimoErro || new Error('Falha na transcrição após 3 tentativas.');
 }
 
-export async function transcreverBlocosWav(
-  wavChunks: WavChunk[],
-  cfg: GeminiConfig
-): Promise<string> {
-  if (!wavChunks || wavChunks.length === 0) {
-    return '';
-  }
-
-  const partes: string[] = [];
-  for (const chunk of wavChunks) {
-    const textoParte = await transcreverAudio(chunk.base64, chunk.mimeType, cfg);
-    const limpo = (textoParte || '').trim();
-    if (limpo) {
-      partes.push(limpo);
-    }
-  }
-
-  return partes.join(' ').trim();
-}
-
-export async function transcreverMp3OuBlocos(
-  mp3Base64: string | undefined,
-  wavChunks: WavChunk[],
-  cfg: GeminiConfig
-): Promise<string> {
-  // MP3 32 kbps tem ~240 KB por minuto; até ~3.8M chars (~2.85 MB binário) cabe com folga no limite de 4.5 MB da Vercel
-  if (mp3Base64 && mp3Base64.length <= 3_800_000) {
-    return (await transcreverAudio(mp3Base64, 'audio/mp3', cfg)).trim();
-  }
-  return await transcreverBlocosWav(wavChunks, cfg);
+export async function transcreverBlobDireto(blob: Blob, cfg: GeminiConfig): Promise<string> {
+  const base64 = await blobToBase64(blob);
+  const mime = (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
+  return (await transcreverAudio(base64, mime, cfg)).trim();
 }
 
 export async function resumirConsulta(
@@ -125,7 +109,7 @@ export async function resumirConsulta(
       transcription: transcricao,
       patient,
       customPrompt: cfg.prompt,
-      model: cfg.modelo || 'gemini-3.8-flash',
+      model: cfg.modelo || 'gemini-3.5-flash',
     }),
   });
 
@@ -212,21 +196,3 @@ export async function extrairDadosPacienteFoto(
 
   return await res.json();
 }
-
-export async function converterAudioParaMp3(
-  audioInput: string | Blob,
-  mimeType?: string
-): Promise<{ mp3Base64: string; mp3Blob: Blob; size: number; wavChunks: WavChunk[] }> {
-  let blob: Blob;
-  if (typeof audioInput === 'string') {
-    const binary = atob(audioInput);
-    const array = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
-    blob = new Blob([array], { type: mimeType || 'audio/webm' });
-  } else {
-    blob = audioInput;
-  }
-  return await converterParaMp3Browser(blob, 16000, 32, 60);
-}
-
-
