@@ -381,8 +381,13 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
   async function iniciar() {
     setErro('');
     if (!configurado) {
-      setCfgAberto(true);
-      return;
+      const st = await checkGeminiStatus();
+      if (st.hasServerKey) {
+        setTemChaveServidor(true);
+      } else {
+        setCfgAberto(true);
+        return;
+      }
     }
     if (!navigator.mediaDevices || !window.MediaRecorder) {
       setErro('Este navegador não suporta captura de microfone.');
