@@ -72,30 +72,40 @@ export async function converterParaMp3Browser(
   }
 
   // 5. Encode to 32 kbps MP3 with lamejs (Mono, 16000 Hz) for local playback & download
-  const EncoderClass = (lamejs as any).Mp3Encoder || (lamejs as any).default?.Mp3Encoder || (window as any).lamejs?.Mp3Encoder;
-  if (!EncoderClass) {
-    throw new Error('Biblioteca lamejs não foi carregada corretamente no navegador.');
-  }
+  let mp3Blob: Blob;
+  let mp3Base64 = '';
+  try {
+    const EncoderClass =
+      (lamejs as any).Mp3Encoder ||
+      (lamejs as any).default?.Mp3Encoder ||
+      (window as any).lamejs?.Mp3Encoder;
+    if (!EncoderClass) {
+      throw new Error('Biblioteca lamejs não foi carregada corretamente no navegador.');
+    }
 
-  const mp3encoder = new EncoderClass(1, targetSampleRate, targetKbps);
-  const mp3Data: Uint8Array[] = [];
-  const sampleBlockSize = 1152; // Frame size for MP3
+    const mp3encoder = new EncoderClass(1, targetSampleRate, targetKbps);
+    const mp3Data: Uint8Array[] = [];
+    const sampleBlockSize = 1152; // Frame size for MP3
 
-  for (let i = 0; i < int16Samples.length; i += sampleBlockSize) {
-    const chunk = int16Samples.subarray(i, i + sampleBlockSize);
-    const mp3buf = mp3encoder.encodeBuffer(chunk);
+    for (let i = 0; i < int16Samples.length; i += sampleBlockSize) {
+      const chunk = int16Samples.subarray(i, i + sampleBlockSize);
+      const mp3buf = mp3encoder.encodeBuffer(chunk);
+      if (mp3buf && mp3buf.length > 0) {
+        mp3Data.push(new Uint8Array(mp3buf));
+      }
+    }
+
+    const mp3buf = mp3encoder.flush();
     if (mp3buf && mp3buf.length > 0) {
       mp3Data.push(new Uint8Array(mp3buf));
     }
-  }
 
-  const mp3buf = mp3encoder.flush();
-  if (mp3buf && mp3buf.length > 0) {
-    mp3Data.push(new Uint8Array(mp3buf));
+    mp3Blob = new Blob(mp3Data as BlobPart[], { type: 'audio/mp3' });
+    mp3Base64 = await blobToBase64(mp3Blob);
+  } catch (mp3Err) {
+    console.warn('Falha ao codificar MP3 com lamejs; usando áudio original/WAV:', mp3Err);
+    mp3Blob = audioInput instanceof Blob ? audioInput : new Blob([audioInput], { type: 'audio/webm' });
   }
-
-  const mp3Blob = new Blob(mp3Data as BlobPart[], { type: 'audio/mp3' });
-  const mp3Base64 = await blobToBase64(mp3Blob);
 
   return {
     mp3Blob,

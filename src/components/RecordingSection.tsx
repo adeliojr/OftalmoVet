@@ -39,6 +39,7 @@ import {
   checkGeminiStatus,
   converterAudioParaMp3,
   resumirConsulta,
+  transcreverAudio,
   transcreverMp3OuBlocos,
 } from '../services/geminiClient';
 import { ConfigGeminiModal } from './modals/ConfigGeminiModal';
@@ -273,12 +274,23 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
         atualizarSegmento(segId, { status: 'transcrevendo' });
       }
 
-      if (!base64Mp3 && !wavChunks.length) {
-        throw new Error('Não foi possível preparar o áudio para transcrição.');
+      let texto = '';
+      if (base64Mp3 || wavChunks.length) {
+        // Step 2: Transcribe via modern Gemini API (MP3 compact or WAV chunks fallback)
+        texto = await transcreverMp3OuBlocos(base64Mp3, wavChunks, cfg);
+      } else {
+        // Fallback: send raw recorded audio blob directly to Gemini
+        const rawBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const res = String(reader.result || '');
+            resolve(res.includes(',') ? res.split(',')[1] : res);
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        texto = await transcreverAudio(rawBase64, blob.type || 'audio/webm', cfg);
       }
-
-      // Step 2: Transcribe via modern Gemini API (MP3 compact or WAV chunks fallback)
-      const texto = await transcreverMp3OuBlocos(base64Mp3, wavChunks, cfg);
       const textoLimpo = (texto || '').trim();
 
       if (textoLimpo) {
