@@ -68,6 +68,10 @@ export interface ConsultaSummary {
   tratamentoOD?: string;
   tratamentoOE?: string;
   retornoOuAlta?: string;
+  pacienteExtraido?: Partial<Patient>;
+  exameOD?: Partial<EyeExamData>;
+  exameOE?: Partial<EyeExamData>;
+  examesComplementares?: Partial<ComplementaryExamData>;
   geradoEm: string;
 }
 

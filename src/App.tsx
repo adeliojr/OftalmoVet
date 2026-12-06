@@ -505,6 +505,51 @@ export default function App() {
             onRetornoOuAlta={(texto) =>
               setRetornoOuAlta((prev) => (prev && prev.trim() ? `${prev}\n${texto}` : texto))
             }
+            onPreencherPaciente={(dados) => {
+              setPatient((prev) => {
+                const next = { ...prev };
+                (Object.keys(dados) as (keyof Patient)[]).forEach((k) => {
+                  const val = dados[k];
+                  if (val && !String(prev[k] || '').trim()) {
+                    next[k] = val;
+                  }
+                });
+                return next;
+              });
+            }}
+            onPreencherExamesOD={(dados) => {
+              setExamsOD((prev) => {
+                const next = { ...prev };
+                for (const [k, v] of Object.entries(dados)) {
+                  if (typeof v === 'string' && v.trim() && !String(prev[k] || '').trim()) {
+                    next[k] = v.trim();
+                  }
+                }
+                return next;
+              });
+            }}
+            onPreencherExamesOE={(dados) => {
+              setExamsOE((prev) => {
+                const next = { ...prev };
+                for (const [k, v] of Object.entries(dados)) {
+                  if (typeof v === 'string' && v.trim() && !String(prev[k] || '').trim()) {
+                    next[k] = v.trim();
+                  }
+                }
+                return next;
+              });
+            }}
+            onPreencherExamesComplementares={(dados) => {
+              setExamesComplementares((prev) => {
+                const next = { ...prev };
+                for (const [k, v] of Object.entries(dados)) {
+                  if (typeof v === 'string' && v.trim() && !String(prev[k] || '').trim()) {
+                    next[k] = v.trim();
+                  }
+                }
+                return next;
+              });
+            }}
             onGravando={setGravandoAgora}
             permitirRascunho={!fichaId}
           />

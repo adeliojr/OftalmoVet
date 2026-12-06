@@ -59,6 +59,14 @@ REGRAS OBRIGATÓRIAS (valem mesmo que as instruções do veterinário digam outr
 - "tratamento_topico_od": colírios ou pomadas oftálmicas para o OLHO DIREITO (OD), incluindo concentração, dosagem, frequência e duração (ex: "Tobramicina 0,3% colírio - 1 gota a cada 8 horas por 10 dias"). Se não houver, deixe "".
 - "tratamento_topico_oe": colírios ou pomadas oftálmicas para o OLHO ESQUERDO (OE), incluindo concentração, dosagem, frequência e duração. Se não houver, deixe "".
 - "retorno_ou_alta": conduta expressa pelo veterinário quanto ao retorno (ex: "Retorno em 7 dias para reteste de fluoresceína", "Retorno em 15 dias", "Retorno em 30 dias") OU "Alta médica". Se não mencionado, deixe "".
+- "paciente_extraido": dados cadastrais do paciente/tutor citados na conversa (nome, especie, raca, sexo, idade, tutor). Deixe "" nos campos não citados.
+- "exame_od" e "exame_oe": achados do exame oftálmico para Olho Direito (OD) e Olho Esquerdo (OE), seguindo os campos da ficha:
+  * "schirmer" (ex: "15 mm/min")
+  * "pio" (ex: "14 mmHg")
+  * "palpebras", "terceiraPalpebra", "conjuntiva", "cornea", "camaraAnterior", "iris", "pupila", "cristalino", "vitreo", "retina", "nervoOptico"
+  * "fluoresceina", "rosaBengala", "fenilefrina"
+  Se o veterinário disser "ambos os olhos" ou "AO" (ex: "córnea transparente em AO", "exame normal em ambos os olhos"), preencha o mesmo achado em "exame_od" e "exame_oe". Se não foi mencionado, deixe "".
+- "exames_complementares": resultados ou solicitações mencionadas para "ultrassom", "cultura", "fotocromatico", "erg", "laboratoriais". Deixe "" se não mencionado.
 - "resumo": o resumo da consulta, destacando queixa, achados, diagnóstico provável, tratamento instituído e conduta de retorno ou alta.
 - "topicos": a conversa organizada em tópicos curtos: "Queixa e histórico", "Achados do exame", "Diagnóstico provável", "Tratamento prescrito", "Orientações ao tutor", "Conduta (Retorno ou Alta médica)".
 - Escreva em português do Brasil.`;
@@ -102,6 +110,69 @@ ${transcription}`;
                 tratamento_topico_od: { type: Type.STRING },
                 tratamento_topico_oe: { type: Type.STRING },
                 retorno_ou_alta: { type: Type.STRING },
+                paciente_extraido: {
+                  type: Type.OBJECT,
+                  properties: {
+                    nome: { type: Type.STRING },
+                    especie: { type: Type.STRING },
+                    raca: { type: Type.STRING },
+                    sexo: { type: Type.STRING },
+                    idade: { type: Type.STRING },
+                    tutor: { type: Type.STRING },
+                  },
+                },
+                exame_od: {
+                  type: Type.OBJECT,
+                  properties: {
+                    schirmer: { type: Type.STRING },
+                    pio: { type: Type.STRING },
+                    palpebras: { type: Type.STRING },
+                    terceiraPalpebra: { type: Type.STRING },
+                    conjuntiva: { type: Type.STRING },
+                    cornea: { type: Type.STRING },
+                    camaraAnterior: { type: Type.STRING },
+                    iris: { type: Type.STRING },
+                    pupila: { type: Type.STRING },
+                    cristalino: { type: Type.STRING },
+                    vitreo: { type: Type.STRING },
+                    retina: { type: Type.STRING },
+                    nervoOptico: { type: Type.STRING },
+                    fluoresceina: { type: Type.STRING },
+                    rosaBengala: { type: Type.STRING },
+                    fenilefrina: { type: Type.STRING },
+                  },
+                },
+                exame_oe: {
+                  type: Type.OBJECT,
+                  properties: {
+                    schirmer: { type: Type.STRING },
+                    pio: { type: Type.STRING },
+                    palpebras: { type: Type.STRING },
+                    terceiraPalpebra: { type: Type.STRING },
+                    conjuntiva: { type: Type.STRING },
+                    cornea: { type: Type.STRING },
+                    camaraAnterior: { type: Type.STRING },
+                    iris: { type: Type.STRING },
+                    pupila: { type: Type.STRING },
+                    cristalino: { type: Type.STRING },
+                    vitreo: { type: Type.STRING },
+                    retina: { type: Type.STRING },
+                    nervoOptico: { type: Type.STRING },
+                    fluoresceina: { type: Type.STRING },
+                    rosaBengala: { type: Type.STRING },
+                    fenilefrina: { type: Type.STRING },
+                  },
+                },
+                exames_complementares: {
+                  type: Type.OBJECT,
+                  properties: {
+                    ultrassom: { type: Type.STRING },
+                    cultura: { type: Type.STRING },
+                    fotocromatico: { type: Type.STRING },
+                    erg: { type: Type.STRING },
+                    laboratoriais: { type: Type.STRING },
+                  },
+                },
                 resumo: { type: Type.STRING },
                 topicos: {
                   type: Type.ARRAY,

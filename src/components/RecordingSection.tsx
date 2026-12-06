@@ -25,14 +25,21 @@ import {
   Loader2,
   Volume2,
 } from 'lucide-react';
-import { ConsultaSummary, GeminiConfig, Patient, SegmentoAudio } from '../types';
+import {
+  ComplementaryExamData,
+  ConsultaSummary,
+  EyeExamData,
+  GeminiConfig,
+  Patient,
+  SegmentoAudio,
+} from '../types';
 import { CFG_KEY, MODELO_PADRAO, PROMPT_PADRAO, RASCUNHO_KEY } from '../utils/constants';
 import { fmtTempo, mimeSeguro } from '../utils/formatters';
 import {
   checkGeminiStatus,
   converterAudioParaMp3,
   resumirConsulta,
-  transcreverBlocosWav,
+  transcreverMp3OuBlocos,
 } from '../services/geminiClient';
 import { ConfigGeminiModal } from './modals/ConfigGeminiModal';
 import { ColarNotebookModal } from './modals/ColarNotebookModal';
@@ -73,6 +80,10 @@ interface RecordingSectionProps {
   onTratamentoOD?: (texto: string) => void;
   onTratamentoOE?: (texto: string) => void;
   onRetornoOuAlta?: (texto: string) => void;
+  onPreencherPaciente?: (dados: Partial<Patient>) => void;
+  onPreencherExamesOD?: (dados: Partial<EyeExamData>) => void;
+  onPreencherExamesOE?: (dados: Partial<EyeExamData>) => void;
+  onPreencherExamesComplementares?: (dados: Partial<ComplementaryExamData>) => void;
   onGravando: (gravando: boolean) => void;
   permitirRascunho: boolean;
 }
@@ -89,6 +100,10 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
   onTratamentoOD,
   onTratamentoOE,
   onRetornoOuAlta,
+  onPreencherPaciente,
+  onPreencherExamesOD,
+  onPreencherExamesOE,
+  onPreencherExamesComplementares,
   onGravando,
   permitirRascunho,
 }) => {
@@ -173,7 +188,7 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
   // Check server configuration
   useEffect(() => {
     checkGeminiStatus().then((res) => {
-      setTemChaveServidor(res.hasServerKey || !!res.hasDeepSeekKey);
+      setTemChaveServidor(res.hasServerKey);
     });
   }, []);
 
@@ -258,12 +273,12 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
         atualizarSegmento(segId, { status: 'transcrevendo' });
       }
 
-      if (!wavChunks.length) {
-        throw new Error('Não foi possível preparar o áudio em WAV para transcrição.');
+      if (!base64Mp3 && !wavChunks.length) {
+        throw new Error('Não foi possível preparar o áudio para transcrição.');
       }
 
-      // Step 2: Transcribe via DeepSeek ASR (WAV <= 60s chunks)
-      const texto = await transcreverBlocosWav(wavChunks, cfg);
+      // Step 2: Transcribe via modern Gemini API (MP3 compact or WAV chunks fallback)
+      const texto = await transcreverMp3OuBlocos(base64Mp3, wavChunks, cfg);
       const textoLimpo = (texto || '').trim();
 
       if (textoLimpo) {
@@ -634,6 +649,22 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
     }, 800);
   }
 
+  function aplicarResumoNaFicha(resumo: ConsultaSummary) {
+    setConsulta(resumo);
+    if (resumo.queixa && !chiefComplaint.trim()) onQueixa(resumo.queixa, true);
+    if (resumo.diagnostico && !diagnostico.trim()) onDiagnostico(resumo.diagnostico, true);
+    if (resumo.tratamentoOral && onTratamentoOral) onTratamentoOral(resumo.tratamentoOral);
+    if (resumo.tratamentoOD && onTratamentoOD) onTratamentoOD(resumo.tratamentoOD);
+    if (resumo.tratamentoOE && onTratamentoOE) onTratamentoOE(resumo.tratamentoOE);
+    if (resumo.retornoOuAlta && onRetornoOuAlta) onRetornoOuAlta(resumo.retornoOuAlta);
+    if (resumo.pacienteExtraido && onPreencherPaciente) onPreencherPaciente(resumo.pacienteExtraido);
+    if (resumo.exameOD && onPreencherExamesOD) onPreencherExamesOD(resumo.exameOD);
+    if (resumo.exameOE && onPreencherExamesOE) onPreencherExamesOE(resumo.exameOE);
+    if (resumo.examesComplementares && onPreencherExamesComplementares) {
+      onPreencherExamesComplementares(resumo.examesComplementares);
+    }
+  }
+
   // Automatically summarizes consultation and fills clinical fields
   async function finalizarResumoConsulta() {
     const textoCompleto = transcricaoRef.current.trim();
@@ -643,32 +674,12 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
     }
 
     setOcupado(true);
-    setStatus('Estruturando resumo da consulta, diagnóstico provável e receituário com IA...');
+    setStatus('Estruturando resumo da consulta e preenchendo a ficha automaticamente com IA...');
     try {
       const resumo = await resumirConsulta(textoCompleto, patient, cfg);
-      setConsulta(resumo);
+      aplicarResumoNaFicha(resumo);
 
-      // Auto-fill fields if not already typed
-      if (resumo.queixa && !chiefComplaint.trim()) {
-        onQueixa(resumo.queixa, true);
-      }
-      if (resumo.diagnostico && !diagnostico.trim()) {
-        onDiagnostico(resumo.diagnostico, true);
-      }
-      if (resumo.tratamentoOral && onTratamentoOral) {
-        onTratamentoOral(resumo.tratamentoOral);
-      }
-      if (resumo.tratamentoOD && onTratamentoOD) {
-        onTratamentoOD(resumo.tratamentoOD);
-      }
-      if (resumo.tratamentoOE && onTratamentoOE) {
-        onTratamentoOE(resumo.tratamentoOE);
-      }
-      if (resumo.retornoOuAlta && onRetornoOuAlta) {
-        onRetornoOuAlta(resumo.retornoOuAlta);
-      }
-
-      setStatus('✅ Consulta concluída! Áudios em MP3 salvos, resumo clínico e receituário preenchidos.');
+      setStatus('✅ Consulta concluída! Áudios em MP3 salvos e ficha clínica preenchida automaticamente.');
     } catch (err: any) {
       console.error('Erro ao estruturar resumo final:', err);
       setStatus('');
@@ -699,8 +710,8 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
       setMasterMp3Blob(mp3Blob);
       setMasterMp3Url(URL.createObjectURL(mp3Blob));
 
-      // Transcribe via DeepSeek ASR
-      const texto = await transcreverBlocosWav(mp3Res.wavChunks, cfg);
+      // Transcribe via modern Gemini API
+      const texto = await transcreverMp3OuBlocos(mp3Res.mp3Base64, mp3Res.wavChunks, cfg);
       if (!texto || !texto.trim()) {
         setStatus('Nenhuma fala audível foi identificada no arquivo enviado.');
         return;
@@ -709,18 +720,11 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
       setTranscricao(texto);
       transcricaoRef.current = texto;
 
-      // Summarize
+      // Summarize and auto-fill ficha
       const resumo = await resumirConsulta(texto, patient, cfg);
-      setConsulta(resumo);
+      aplicarResumoNaFicha(resumo);
 
-      if (resumo.queixa && !chiefComplaint.trim()) onQueixa(resumo.queixa, true);
-      if (resumo.diagnostico && !diagnostico.trim()) onDiagnostico(resumo.diagnostico, true);
-      if (resumo.tratamentoOral && onTratamentoOral) onTratamentoOral(resumo.tratamentoOral);
-      if (resumo.tratamentoOD && onTratamentoOD) onTratamentoOD(resumo.tratamentoOD);
-      if (resumo.tratamentoOE && onTratamentoOE) onTratamentoOE(resumo.tratamentoOE);
-      if (resumo.retornoOuAlta && onRetornoOuAlta) onRetornoOuAlta(resumo.retornoOuAlta);
-
-      setStatus('✅ Áudio processado com sucesso! Resumo e receituário preenchidos.');
+      setStatus('✅ Áudio processado com sucesso! Ficha clínica, exame oftálmico e receituário preenchidos.');
     } catch (err: any) {
       setErro(`Erro ao processar áudio enviado: ${err.message || 'Falha na IA'}`);
     } finally {

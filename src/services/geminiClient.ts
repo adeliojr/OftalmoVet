@@ -1,4 +1,4 @@
-import { ConsultaSummary, GeminiConfig, Patient } from '../types';
+import { ComplementaryExamData, ConsultaSummary, EyeExamData, GeminiConfig, Patient } from '../types';
 import { converterParaMp3Browser, WavChunk } from '../utils/audioEncoder';
 
 export async function checkGeminiStatus(): Promise<{
@@ -34,8 +34,8 @@ export async function transcreverAudio(
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       };
-      if (cfg.chave && cfg.chave.trim().startsWith('sk-')) {
-        headers['x-deepseek-api-key'] = cfg.chave.trim();
+      if (cfg.chave && cfg.chave.trim()) {
+        headers['x-goog-api-key'] = cfg.chave.trim();
       }
 
       const res = await fetch('/api/gemini/transcribe', {
@@ -43,8 +43,8 @@ export async function transcreverAudio(
         headers,
         body: JSON.stringify({
           audioBase64,
-          mimeType: mimeType || 'audio/wav',
-          model: cfg.modelo || 'gemini-3.8-flash',
+          mimeType: mimeType || 'audio/mp3',
+          model: cfg.modelo || 'gemini-3.5-transcribe',
         }),
       });
 
@@ -94,6 +94,18 @@ export async function transcreverBlocosWav(
   return partes.join(' ').trim();
 }
 
+export async function transcreverMp3OuBlocos(
+  mp3Base64: string | undefined,
+  wavChunks: WavChunk[],
+  cfg: GeminiConfig
+): Promise<string> {
+  // MP3 32 kbps tem ~240 KB por minuto; até ~3.8M chars (~2.85 MB binário) cabe com folga no limite de 4.5 MB da Vercel
+  if (mp3Base64 && mp3Base64.length <= 3_800_000) {
+    return (await transcreverAudio(mp3Base64, 'audio/mp3', cfg)).trim();
+  }
+  return await transcreverBlocosWav(wavChunks, cfg);
+}
+
 export async function resumirConsulta(
   transcricao: string,
   patient: Patient,
@@ -132,6 +144,17 @@ export async function resumirConsulta(
         }))
     : [];
 
+  const limparObjeto = <T extends Record<string, any>>(obj: any): Partial<T> | undefined => {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (typeof v === 'string' && v.trim()) {
+        out[k] = v.trim();
+      }
+    }
+    return Object.keys(out).length > 0 ? (out as Partial<T>) : undefined;
+  };
+
   return {
     resumo: String(r.resumo || ''),
     topicos,
@@ -142,6 +165,10 @@ export async function resumirConsulta(
     tratamentoOD: String(r.tratamento_topico_od || ''),
     tratamentoOE: String(r.tratamento_topico_oe || ''),
     retornoOuAlta: String(r.retorno_ou_alta || ''),
+    pacienteExtraido: limparObjeto<Patient>(r.paciente_extraido),
+    exameOD: limparObjeto<EyeExamData>(r.exame_od),
+    exameOE: limparObjeto<EyeExamData>(r.exame_oe),
+    examesComplementares: limparObjeto<ComplementaryExamData>(r.exames_complementares),
     geradoEm: new Date().toLocaleString('pt-BR'),
   };
 }
