@@ -201,11 +201,9 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
 
       if (textoLimpo) {
         const marcadorBloco = `\n\n--- [Bloco ${numero}: ${tempoInicio} às ${tempoFim}] ---\n${textoLimpo}`;
-        setTranscricao((prev) => {
-          const nova = (prev + marcadorBloco).trim();
-          transcricaoRef.current = nova;
-          return nova;
-        });
+        const nova = (transcricaoRef.current + marcadorBloco).trim();
+        transcricaoRef.current = nova;
+        setTranscricao(nova);
       }
 
       atualizarSegmento(segId, {
@@ -476,7 +474,7 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
     const finalPromise = finalizarBlocoAtualEContinuar();
     pararMidiaETimer();
     await finalPromise;
-    await finalizarResumoConsulta();
+    await finalizarResumoConsulta(transcricaoRef.current);
   }
 
   async function enviarArquivoAudio(e: React.ChangeEvent<HTMLInputElement>) {
