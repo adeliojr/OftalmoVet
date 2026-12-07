@@ -473,11 +473,18 @@ export default function App() {
             onPatientChange={(field, val) => setPatient((p) => ({ ...p, [field]: val }))}
             onLocationChange={(field, val) => setLocation((l) => ({ ...l, [field]: val }))}
             onAplicarDadosCompletos={(novosDados, tipoConsulta) => {
-              setPatient((p) => ({ ...p, ...novosDados }));
+              setPatient((p) => ({
+                nome: novosDados.nome || p.nome,
+                especie: novosDados.especie || p.especie,
+                raca: novosDados.raca || p.raca,
+                sexo: novosDados.sexo || p.sexo,
+                idade: novosDados.idade || p.idade,
+                tutor: novosDados.tutor || p.tutor,
+              }));
               if (tipoConsulta) {
                 setLocation((l) => ({ ...l, tipoConsulta }));
               }
-              mostrarAviso(`✨ Dados de ${novosDados.nome || 'paciente'} preenchidos pela foto da tela!`);
+              mostrarAviso(`✨ Dados de ${novosDados.nome || 'paciente'} preenchidos pela foto!`);
             }}
           />
 

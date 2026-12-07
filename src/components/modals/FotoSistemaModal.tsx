@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Camera, Upload, Clipboard, Sparkles, Check, X, AlertCircle, RefreshCw, UserCheck } from 'lucide-react';
 import { extrairDadosPacienteFoto, PacienteExtraidoOCR } from '../../services/geminiClient';
-import { fileToDataURL } from '../../utils/formatters';
+import { comprimirImagemParaOCR, normalizarSexo } from '../../utils/formatters';
+import { CFG_KEY } from '../../utils/constants';
 
 interface FotoSistemaModalProps {
   aberto: boolean;
@@ -18,6 +19,20 @@ interface FotoSistemaModalProps {
   chaveUsuario?: string;
 }
 
+function obterChaveGeminiSalva(chaveProp?: string): string | undefined {
+  const candidata = (chaveProp || '').trim();
+  if (candidata && !candidata.startsWith('sk-')) return candidata;
+  try {
+    const raw = localStorage.getItem(CFG_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const salva = String(parsed?.chave || '').trim();
+      if (salva && !salva.startsWith('sk-')) return salva;
+    }
+  } catch {}
+  return undefined;
+}
+
 export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
   aberto,
   onFechar,
@@ -30,13 +45,13 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
 
   const [processando, setProcessando] = useState(false);
   const [erro, setErro] = useState('');
+  const [avisoVazio, setAvisoVazio] = useState(false);
 
   // Editable extracted fields
   const [nome, setNome] = useState('');
   const [especie, setEspecie] = useState('');
   const [raca, setRaca] = useState('');
   const [sexo, setSexo] = useState('');
-  const [dataNascimento, setDataNascimento] = useState('');
   const [idade, setIdade] = useState('');
   const [tutor, setTutor] = useState('');
   const [tipoConsulta, setTipoConsulta] = useState('');
@@ -48,9 +63,89 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
       setImagemBase64(null);
       setProcessando(false);
       setErro('');
+      setAvisoVazio(false);
       setExtraidoSucesso(false);
+      setNome('');
+      setEspecie('');
+      setRaca('');
+      setSexo('');
+      setIdade('');
+      setTutor('');
+      setTipoConsulta('');
     }
   }, [aberto]);
+
+  const executarExtracao = useCallback(
+    async (base64: string, mime: string) => {
+      setErro('');
+      setAvisoVazio(false);
+      setExtraidoSucesso(false);
+      setProcessando(true);
+
+      try {
+        const chave = obterChaveGeminiSalva(chaveUsuario);
+        const extraido: PacienteExtraidoOCR = await extrairDadosPacienteFoto(base64, mime, chave);
+
+        const nomeLimpo = (extraido.nome || '').trim();
+        const especieLimpa = (extraido.especie || '').trim();
+        const racaLimpa = (extraido.raca || '').trim();
+        const sexoLimpo = normalizarSexo(extraido.sexo);
+        const nascLimpo = (extraido.dataNascimento || '').trim();
+        const idadeLimpa = (extraido.idade || '').trim();
+        const tutorLimpo = (extraido.tutor || '').trim();
+        const tipoLimpo = (extraido.tipoConsulta || '').trim();
+
+        let idadeCombinada = idadeLimpa;
+        if (nascLimpo && !idadeCombinada) {
+          idadeCombinada = `Nasc: ${nascLimpo}`;
+        } else if (nascLimpo && idadeCombinada && !idadeCombinada.includes(nascLimpo)) {
+          idadeCombinada = `${idadeCombinada} (Nasc: ${nascLimpo})`;
+        }
+
+        setNome(nomeLimpo);
+        setEspecie(especieLimpa);
+        setRaca(racaLimpa);
+        setSexo(sexoLimpo);
+        setIdade(idadeCombinada);
+        setTutor(tutorLimpo);
+        setTipoConsulta(tipoLimpo);
+
+        const algumCampoEncontrado = Boolean(
+          nomeLimpo || especieLimpa || racaLimpa || sexoLimpo || idadeCombinada || tutorLimpo
+        );
+        setAvisoVazio(!algumCampoEncontrado);
+        setExtraidoSucesso(true);
+      } catch (err: any) {
+        setErro(err?.message || 'Falha ao processar a imagem da ficha.');
+      } finally {
+        setProcessando(false);
+      }
+    },
+    [chaveUsuario]
+  );
+
+  const processarArquivo = useCallback(
+    async (file: File) => {
+      setErro('');
+      setAvisoVazio(false);
+      setExtraidoSucesso(false);
+      setProcessando(true);
+
+      try {
+        // Comprime e redimensiona a foto no navegador (evita erro 413 na Vercel e acelera envio)
+        const { dataUrl, base64, mimeType: mime } = await comprimirImagemParaOCR(file, 1600, 0.85);
+        setImagemUrl(dataUrl);
+        setImagemBase64(base64);
+        setMimeType(mime);
+
+        await executarExtracao(base64, mime);
+      } catch (err: any) {
+        setErro(err?.message || 'Não foi possível preparar a imagem selecionada.');
+        setProcessando(false);
+      }
+    },
+    [executarExtracao]
+  );
 
   // Support paste (Ctrl+V) anywhere inside the modal
   useEffect(() => {
@@ -74,58 +169,17 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
 
     window.addEventListener('paste', handlePaste);
     return () => window.removeEventListener('paste', handlePaste);
-  }, [aberto]);
+  }, [aberto, processarArquivo]);
 
   if (!aberto) return null;
 
-  async function processarArquivo(file: File) {
-    setErro('');
-    setExtraidoSucesso(false);
-    setProcessando(true);
-
-    try {
-      const dataUrl = await fileToDataURL(file);
-      setImagemUrl(dataUrl);
-
-      const parts = dataUrl.split(',');
-      const base64 = parts[1] || '';
-      const mime = (parts[0].match(/:(.*?);/) || [])[1] || file.type || 'image/jpeg';
-      setImagemBase64(base64);
-      setMimeType(mime);
-
-      // Call extraction API
-      const extraido: PacienteExtraidoOCR = await extrairDadosPacienteFoto(base64, mime, chaveUsuario);
-
-      setNome(extraido.nome || '');
-      setEspecie(extraido.especie || '');
-      setRaca(extraido.raca || '');
-      setSexo(extraido.sexo || '');
-      setDataNascimento(extraido.dataNascimento || '');
-      setIdade(extraido.idade || '');
-      setTutor(extraido.tutor || '');
-      setTipoConsulta(extraido.tipoConsulta || '');
-      setExtraidoSucesso(true);
-    } catch (err: any) {
-      setErro(err.message || 'Falha ao processar a imagem do sistema hospitalar.');
-    } finally {
-      setProcessando(false);
-    }
-  }
-
   function handleSalvar() {
-    let idadeFinal = idade.trim();
-    if (dataNascimento.trim() && !idadeFinal) {
-      idadeFinal = `Nasc: ${dataNascimento.trim()}`;
-    } else if (dataNascimento.trim() && idadeFinal) {
-      idadeFinal = `${idadeFinal} (Nasc: ${dataNascimento.trim()})`;
-    }
-
     onAplicar({
       nome: nome.trim(),
       especie: especie.trim(),
       raca: raca.trim(),
       sexo: sexo.trim(),
-      idade: idadeFinal,
+      idade: idade.trim(),
       tutor: tutor.trim(),
       tipoConsulta: tipoConsulta.trim() || undefined,
     });
@@ -148,10 +202,10 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
             </div>
             <div>
               <h3 className="font-bold text-base md:text-lg text-blue-950">
-                Foto da Tela do Sistema Hospitalar
+                Foto da Ficha ou Tela do Sistema
               </h3>
               <p className="text-xs text-blue-700">
-                Aponte a câmera para o computador ou cole um print para preencher os dados
+                Aponte a câmera para a ficha/computador ou cole um print para preencher os dados
               </p>
             </div>
           </div>
@@ -170,10 +224,10 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
                 <Camera className="w-7 h-7 stroke-[1.8]" />
               </div>
               <h4 className="font-bold text-slate-800 text-base mb-1">
-                Fotografe ou envie a tela do sistema
+                Fotografe ou envie a ficha / tela do sistema
               </h4>
               <p className="text-xs text-slate-500 max-w-md mx-auto mb-5 leading-relaxed">
-                A IA lerá a tela do computador ou ficha impressa e extrairá automaticamente o nome do paciente, espécie, raça, idade/nascimento e tutor.
+                A IA lerá a ficha impressa, manuscrita ou tela do computador e extrairá automaticamente o nome do paciente, espécie, raça, sexo, idade/nascimento e tutor.
               </p>
 
               <div className="flex flex-wrap items-center justify-center gap-3">
@@ -188,6 +242,7 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (file) processarArquivo(file);
                     }}
                   />
@@ -203,6 +258,7 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
                     className="hidden"
                     onChange={(e) => {
                       const file = e.target.files?.[0];
+                      e.target.value = '';
                       if (file) processarArquivo(file);
                     }}
                   />
@@ -218,25 +274,43 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
 
           {imagemUrl && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-semibold text-slate-600">Foto selecionada:</span>
-                <label className="text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer underline flex items-center gap-1">
-                  <RefreshCw className="w-3 h-3" />
-                  Trocar foto
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) processarArquivo(file);
-                    }}
-                  />
-                </label>
+                <div className="flex items-center gap-3">
+                  <label className="text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer underline flex items-center gap-1">
+                    <Camera className="w-3 h-3" />
+                    Nova foto (Câmera)
+                    <input
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) processarArquivo(file);
+                      }}
+                    />
+                  </label>
+                  <label className="text-xs font-semibold text-blue-600 hover:text-blue-800 cursor-pointer underline flex items-center gap-1">
+                    <RefreshCw className="w-3 h-3" />
+                    Escolher outra imagem
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (file) processarArquivo(file);
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 max-h-48 aspect-video flex items-center justify-center">
-                <img src={imagemUrl} alt="Tela do sistema" className="w-full h-full object-contain" />
+                <img src={imagemUrl} alt="Foto da ficha" className="w-full h-full object-contain" />
               </div>
             </div>
           )}
@@ -245,27 +319,58 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
             <div className="bg-blue-50 border border-blue-200 text-blue-900 rounded-xl p-4 flex items-center gap-3 animate-pulse">
               <Sparkles className="w-5 h-5 text-blue-600 shrink-0 animate-spin" />
               <div>
-                <p className="text-sm font-bold">Lendo a tela com Inteligência Artificial...</p>
-                <p className="text-xs text-blue-700">Identificando paciente, espécie, raça, data de nascimento e tutor</p>
+                <p className="text-sm font-bold">Lendo a ficha com Inteligência Artificial...</p>
+                <p className="text-xs text-blue-700">Identificando paciente, espécie, raça, sexo, idade e tutor</p>
               </div>
             </div>
           )}
 
-          {erro && (
-            <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-3.5 flex items-start gap-2 text-xs md:text-sm">
-              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
-              <span>{erro}</span>
+          {erro && !processando && (
+            <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs md:text-sm">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{erro}</span>
+              </div>
+              {imagemBase64 && (
+                <button
+                  onClick={() => executarExtracao(imagemBase64, mimeType)}
+                  className="flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-red-100 text-red-700 border border-red-300 text-xs font-semibold shrink-0 transition-colors"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Tentar ler novamente</span>
+                </button>
+              )}
             </div>
           )}
 
           {extraidoSucesso && !processando && (
             <div className="space-y-3 pt-2 border-t border-slate-100">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200 flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  Dados identificados pela IA! Confira e edite se necessário:
-                </span>
-              </div>
+              {avisoVazio ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-amber-50 px-3 py-2.5 rounded-xl border border-amber-200 text-xs text-amber-900">
+                  <div className="flex items-start gap-1.5">
+                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                    <span>
+                      Não foi possível identificar dados legíveis nesta foto. Tente aproximar a câmera, melhorar o foco ou preencha abaixo:
+                    </span>
+                  </div>
+                  {imagemBase64 && (
+                    <button
+                      onClick={() => executarExtracao(imagemBase64, mimeType)}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 font-semibold shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Ler de novo</span>
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-md border border-emerald-200 flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    Dados identificados pela IA! Confira e edite se necessário:
+                  </span>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 text-xs">
                 <div>
@@ -310,12 +415,17 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
 
                 <div>
                   <label className="block font-bold text-slate-700 mb-1">Sexo:</label>
-                  <input
-                    type="text"
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-slate-900 focus:ring-2 focus:ring-blue-500/20"
+                  <select
+                    className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-900 focus:ring-2 focus:ring-blue-500/20"
                     value={sexo}
                     onChange={(e) => setSexo(e.target.value)}
-                  />
+                  >
+                    <option value="">Selecione...</option>
+                    <option value="Macho">Macho</option>
+                    <option value="Fêmea">Fêmea</option>
+                    <option value="Macho (Castrado)">Macho (Castrado)</option>
+                    <option value="Fêmea (Castrada)">Fêmea (Castrada)</option>
+                  </select>
                 </div>
 
                 <div>
@@ -323,8 +433,8 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
                   <input
                     type="text"
                     className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-slate-900 focus:ring-2 focus:ring-blue-500/20"
-                    placeholder="Ex: 5 anos (Nasc: 10/05/2019)"
-                    value={idade || dataNascimento}
+                    placeholder="Ex: 5 anos (Nasc: 10/05/2021)"
+                    value={idade}
                     onChange={(e) => setIdade(e.target.value)}
                   />
                 </div>
@@ -341,7 +451,7 @@ export const FotoSistemaModal: React.FC<FotoSistemaModalProps> = ({
             Cancelar
           </button>
 
-          {extraidoSucesso && (
+          {extraidoSucesso && !processando && (
             <button
               onClick={handleSalvar}
               className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm shadow-sm transition-all"

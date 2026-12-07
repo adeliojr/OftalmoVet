@@ -31,6 +31,124 @@ export function fileToDataURL(file: File): Promise<string> {
   });
 }
 
+export async function comprimirImagemParaOCR(
+  file: File,
+  maxDim = 1600,
+  qualidade = 0.85
+): Promise<{ dataUrl: string; base64: string; mimeType: string }> {
+  const fallback = async () => {
+    const dataUrl = await fileToDataURL(file);
+    const parts = dataUrl.split(',');
+    const base64 = parts[1] || '';
+    const mimeType = (parts[0].match(/:(.*?);/) || [])[1] || file.type || 'image/jpeg';
+    return { dataUrl, base64, mimeType };
+  };
+
+  try {
+    let source: CanvasImageSource;
+    let origW = 0;
+    let origH = 0;
+    let cleanupBitmap: (() => void) | null = null;
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        const bitmap = await createImageBitmap(file);
+        source = bitmap;
+        origW = bitmap.width;
+        origH = bitmap.height;
+        cleanupBitmap = () => bitmap.close();
+      } catch {
+        const rawUrl = await fileToDataURL(file);
+        const img = await carregarImagem(rawUrl);
+        source = img;
+        origW = img.naturalWidth || img.width;
+        origH = img.naturalHeight || img.height;
+      }
+    } else {
+      const rawUrl = await fileToDataURL(file);
+      const img = await carregarImagem(rawUrl);
+      source = img;
+      origW = img.naturalWidth || img.width;
+      origH = img.naturalHeight || img.height;
+    }
+
+    if (!origW || !origH) {
+      cleanupBitmap?.();
+      return await fallback();
+    }
+
+    let w = origW;
+    let h = origH;
+    if (w > maxDim || h > maxDim) {
+      if (w >= h) {
+        h = Math.round((h * maxDim) / w);
+        w = maxDim;
+      } else {
+        w = Math.round((w * maxDim) / h);
+        h = maxDim;
+      }
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, w);
+    canvas.height = Math.max(1, h);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      cleanupBitmap?.();
+      return await fallback();
+    }
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+    cleanupBitmap?.();
+
+    const dataUrl = canvas.toDataURL('image/jpeg', qualidade);
+    const base64 = dataUrl.split(',')[1] || '';
+    if (!base64) {
+      return await fallback();
+    }
+    return { dataUrl, base64, mimeType: 'image/jpeg' };
+  } catch {
+    return await fallback();
+  }
+}
+
+function carregarImagem(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Não foi possível decodificar a imagem selecionada.'));
+    img.src = src;
+  });
+}
+
+export function normalizarSexo(valor?: string): string {
+  const s = String(valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
+  if (!s) return '';
+
+  const castrado = /castrad|esteril|orquiect|ovariohister|osh|c\b|\(c\)/.test(s) || s === 'mc' || s === 'fc';
+
+  if (s === 'mc' || (/macho|\bm\b|masc/.test(s) && castrado)) {
+    return 'Macho (Castrado)';
+  }
+  if (s === 'fc' || (/femea|\bf\b|fem/.test(s) && castrado)) {
+    return 'Fêmea (Castrada)';
+  }
+  if (/macho|\bm\b|masc/.test(s)) {
+    return 'Macho';
+  }
+  if (/femea|\bf\b|fem/.test(s)) {
+    return 'Fêmea';
+  }
+  return '';
+}
+
 export function blobParaBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();

@@ -1,36 +1,25 @@
-import { ComplementaryExamData, ConsultaSummary, EyeExamData, GeminiConfig, Patient } from '../types';
+import { ConsultaSummary, GeminiConfig, Patient } from '../types';
+import { converterParaMp3Browser, WavChunk } from '../utils/audioEncoder';
 
 export async function checkGeminiStatus(): Promise<{
   hasServerKey: boolean;
+  hasDeepSeekKey?: boolean;
   defaultModel: string;
-  transcribeModel?: string;
 }> {
   try {
     const res = await fetch('/api/gemini/status');
     if (res.ok) {
       return await res.json();
     }
-  } catch {
+  } catch (e) {
     // offline or static fallback
   }
-  return { hasServerKey: false, defaultModel: 'gemini-3.5-flash' };
-}
-
-export function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const res = String(reader.result || '');
-      resolve(res.includes(',') ? res.split(',')[1] : res);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
+  return { hasServerKey: false, hasDeepSeekKey: false, defaultModel: 'gemini-3.8-flash' };
 }
 
 export async function transcreverAudio(
   audioBase64: string,
-  mimeType = 'audio/webm',
+  mimeType = 'audio/wav',
   cfg: GeminiConfig
 ): Promise<string> {
   const delays = [0, 2000, 5000];
@@ -45,8 +34,8 @@ export async function transcreverAudio(
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
       };
-      if (cfg.chave && cfg.chave.trim()) {
-        headers['x-goog-api-key'] = cfg.chave.trim();
+      if (cfg.chave && cfg.chave.trim().startsWith('sk-')) {
+        headers['x-deepseek-api-key'] = cfg.chave.trim();
       }
 
       const res = await fetch('/api/gemini/transcribe', {
@@ -54,8 +43,8 @@ export async function transcreverAudio(
         headers,
         body: JSON.stringify({
           audioBase64,
-          mimeType: mimeType || 'audio/webm',
-          model: 'gemini-3.5-transcribe',
+          mimeType: mimeType || 'audio/wav',
+          model: cfg.modelo || 'gemini-3.8-flash',
         }),
       });
 
@@ -67,14 +56,24 @@ export async function transcreverAudio(
       const data = await res.json().catch(() => ({}));
       const erroMsg = data.error || `Falha na transcrição (HTTP ${res.status})`;
 
-      if (res.status === 400 || res.status === 401 || res.status === 403) {
+      // Se for 400, 401, 402 ou 403, interrompe retries imediatamente
+      if (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403) {
+        if (res.status === 402) {
+          throw new Error('Saldo insuficiente na conta da DeepSeek API (erro 402). Adicione créditos na plataforma DeepSeek.');
+        }
         throw new Error(erroMsg);
       }
 
       ultimoErro = new Error(erroMsg);
     } catch (err: any) {
       const msg = err.message || '';
-      if (msg.includes('400') || msg.includes('401') || msg.includes('403')) {
+      if (
+        msg.includes('400') ||
+        msg.includes('401') ||
+        msg.includes('402') ||
+        msg.includes('403') ||
+        /Insufficient Balance|Saldo insuficiente/i.test(msg)
+      ) {
         throw err;
       }
       ultimoErro = err;
@@ -84,10 +83,24 @@ export async function transcreverAudio(
   throw ultimoErro || new Error('Falha na transcrição após 3 tentativas.');
 }
 
-export async function transcreverBlobDireto(blob: Blob, cfg: GeminiConfig): Promise<string> {
-  const base64 = await blobToBase64(blob);
-  const mime = (blob.type || 'audio/webm').split(';')[0].trim().toLowerCase();
-  return (await transcreverAudio(base64, mime, cfg)).trim();
+export async function transcreverBlocosWav(
+  wavChunks: WavChunk[],
+  cfg: GeminiConfig
+): Promise<string> {
+  if (!wavChunks || wavChunks.length === 0) {
+    return '';
+  }
+
+  const partes: string[] = [];
+  for (const chunk of wavChunks) {
+    const textoParte = await transcreverAudio(chunk.base64, chunk.mimeType, cfg);
+    const limpo = (textoParte || '').trim();
+    if (limpo) {
+      partes.push(limpo);
+    }
+  }
+
+  return partes.join(' ').trim();
 }
 
 export async function resumirConsulta(
@@ -109,7 +122,7 @@ export async function resumirConsulta(
       transcription: transcricao,
       patient,
       customPrompt: cfg.prompt,
-      model: cfg.modelo || 'gemini-3.5-flash',
+      model: cfg.modelo || 'gemini-3.8-flash',
     }),
   });
 
@@ -128,17 +141,6 @@ export async function resumirConsulta(
         }))
     : [];
 
-  const limparObjeto = <T extends Record<string, any>>(obj: any): Partial<T> | undefined => {
-    if (!obj || typeof obj !== 'object') return undefined;
-    const out: Record<string, string> = {};
-    for (const [k, v] of Object.entries(obj)) {
-      if (typeof v === 'string' && v.trim()) {
-        out[k] = v.trim();
-      }
-    }
-    return Object.keys(out).length > 0 ? (out as Partial<T>) : undefined;
-  };
-
   return {
     resumo: String(r.resumo || ''),
     topicos,
@@ -149,10 +151,6 @@ export async function resumirConsulta(
     tratamentoOD: String(r.tratamento_topico_od || ''),
     tratamentoOE: String(r.tratamento_topico_oe || ''),
     retornoOuAlta: String(r.retorno_ou_alta || ''),
-    pacienteExtraido: limparObjeto<Patient>(r.paciente_extraido),
-    exameOD: limparObjeto<EyeExamData>(r.exame_od),
-    exameOE: limparObjeto<EyeExamData>(r.exame_oe),
-    examesComplementares: limparObjeto<ComplementaryExamData>(r.exames_complementares),
     geradoEm: new Date().toLocaleString('pt-BR'),
   };
 }
@@ -176,23 +174,81 @@ export async function extrairDadosPacienteFoto(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (chaveUsuario && chaveUsuario.trim()) {
-    headers['x-goog-api-key'] = chaveUsuario.trim();
+  const cleanKey = (chaveUsuario || '').trim();
+  if (cleanKey && !cleanKey.startsWith('sk-') && cleanKey !== 'MY_GEMINI_API_KEY') {
+    headers['x-goog-api-key'] = cleanKey;
   }
 
-  const res = await fetch('/api/gemini/extract-patient', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      imageBase64,
-      mimeType,
-    }),
-  });
+  let ultimoErro: Error | null = null;
+  const delays = [0, 1500];
 
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `Falha ao extrair dados da foto (HTTP ${res.status})`);
+  for (let i = 0; i < delays.length; i++) {
+    if (delays[i] > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delays[i]));
+    }
+
+    try {
+      const res = await fetch('/api/gemini/extract-patient', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          imageBase64,
+          mimeType,
+        }),
+      });
+
+      if (res.ok) {
+        return await res.json();
+      }
+
+      const rawText = await res.text().catch(() => '');
+      let errMsg = '';
+      try {
+        const parsed = JSON.parse(rawText);
+        errMsg = parsed.error || '';
+      } catch {
+        errMsg = '';
+      }
+
+      if (res.status === 413) {
+        throw new Error('A imagem ficou muito grande para envio. Tente tirar a foto um pouco mais distante ou enviar outro arquivo.');
+      }
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(errMsg || 'Chave de API do Gemini inválida ou sem permissão. Verifique GEMINI_API_KEY.');
+      }
+      if (res.status === 400) {
+        throw new Error(errMsg || 'Não foi possível ler o formato desta imagem. Tente tirar outra foto.');
+      }
+
+      ultimoErro = new Error(errMsg || `Falha ao extrair dados da foto (HTTP ${res.status})`);
+    } catch (err: any) {
+      const msg = String(err?.message || '');
+      if (
+        /muito grande|Chave de API|formato desta imagem|400|401|403|413/i.test(msg)
+      ) {
+        throw err;
+      }
+      ultimoErro = err instanceof Error ? err : new Error(msg || 'Erro de conexão ao ler a imagem.');
+    }
   }
 
-  return await res.json();
+  throw ultimoErro || new Error('Falha ao extrair dados da foto.');
 }
+
+export async function converterAudioParaMp3(
+  audioInput: string | Blob,
+  mimeType?: string
+): Promise<{ mp3Base64: string; mp3Blob: Blob; size: number; wavChunks: WavChunk[] }> {
+  let blob: Blob;
+  if (typeof audioInput === 'string') {
+    const binary = atob(audioInput);
+    const array = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) array[i] = binary.charCodeAt(i);
+    blob = new Blob([array], { type: mimeType || 'audio/webm' });
+  } else {
+    blob = audioInput;
+  }
+  return await converterParaMp3Browser(blob, 16000, 32, 60);
+}
+
+
