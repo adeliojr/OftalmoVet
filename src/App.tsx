@@ -15,7 +15,12 @@ import {
 } from './types';
 import { FichasDB, hojeISO, novoId, normalizarTexto, fmtData } from './services/db';
 import { RASCUNHO_KEY } from './utils/constants';
-import { gerarRelatorioTutorHTML, gerarRelatorioProntuario } from './utils/formatters';
+import {
+  gerarRelatorioTutorHTML,
+  gerarRelatorioProntuario,
+  normalizarSexo,
+  extrairNumeroMedida,
+} from './utils/formatters';
 
 import { Header } from './components/Header';
 import { Toolbar } from './components/Toolbar';
@@ -501,22 +506,47 @@ export default function App() {
               setDiagnostico((prev) => (replace || !prev.trim() ? texto : `${prev}\n${texto}`))
             }
             onTratamentoOral={(texto) =>
-              setTratamentoOral((prev) => (prev && prev.trim() ? `${prev}\n${texto}` : texto))
+              setTratamentoOral((prev) => {
+                const novo = texto.trim();
+                if (!novo) return prev;
+                if (!prev || !prev.trim()) return novo;
+                if (prev.toLowerCase().includes(novo.toLowerCase())) return prev;
+                return `${prev}\n${novo}`;
+              })
             }
             onTratamentoOD={(texto) =>
-              setTratamentoOD((prev) => (prev && prev.trim() ? `${prev}\n${texto}` : texto))
+              setTratamentoOD((prev) => {
+                const novo = texto.trim();
+                if (!novo) return prev;
+                if (!prev || !prev.trim()) return novo;
+                if (prev.toLowerCase().includes(novo.toLowerCase())) return prev;
+                return `${prev}\n${novo}`;
+              })
             }
             onTratamentoOE={(texto) =>
-              setTratamentoOE((prev) => (prev && prev.trim() ? `${prev}\n${texto}` : texto))
+              setTratamentoOE((prev) => {
+                const novo = texto.trim();
+                if (!novo) return prev;
+                if (!prev || !prev.trim()) return novo;
+                if (prev.toLowerCase().includes(novo.toLowerCase())) return prev;
+                return `${prev}\n${novo}`;
+              })
             }
             onRetornoOuAlta={(texto) =>
-              setRetornoOuAlta((prev) => (prev && prev.trim() ? `${prev}\n${texto}` : texto))
+              setRetornoOuAlta((prev) => {
+                const novo = texto.trim();
+                if (!novo) return prev;
+                if (!prev || !prev.trim()) return novo;
+                if (prev.toLowerCase().includes(novo.toLowerCase())) return prev;
+                return `${prev}\n${novo}`;
+              })
             }
             onPreencherPaciente={(dados) => {
               setPatient((prev) => {
                 const next = { ...prev };
                 (Object.keys(dados) as (keyof Patient)[]).forEach((k) => {
-                  const val = dados[k];
+                  const rawVal = dados[k];
+                  const val = k === 'sexo' ? normalizarSexo(rawVal) || rawVal : rawVal;
                   if (val && !String(prev[k] || '').trim()) {
                     next[k] = val;
                   }
@@ -529,7 +559,7 @@ export default function App() {
                 const next = { ...prev };
                 for (const [k, v] of Object.entries(dados)) {
                   if (typeof v === 'string' && v.trim() && !String(prev[k] || '').trim()) {
-                    next[k] = v.trim();
+                    next[k] = k === 'pio' || k === 'schirmer' ? extrairNumeroMedida(v) : v.trim();
                   }
                 }
                 return next;
@@ -540,7 +570,7 @@ export default function App() {
                 const next = { ...prev };
                 for (const [k, v] of Object.entries(dados)) {
                   if (typeof v === 'string' && v.trim() && !String(prev[k] || '').trim()) {
-                    next[k] = v.trim();
+                    next[k] = k === 'pio' || k === 'schirmer' ? extrairNumeroMedida(v) : v.trim();
                   }
                 }
                 return next;
@@ -700,7 +730,8 @@ export default function App() {
           tratamentoOral,
           tratamentoOD,
           tratamentoOE,
-          retornoOuAlta
+          retornoOuAlta,
+          consulta
         )}
         isHTML={true}
       />

@@ -1,17 +1,59 @@
 import { Patient, LocationInfo, EyeExamData, ComplementaryExamData, ConsultaSummary } from '../types';
 import { ESTRUTURAS, TESTES_CORNEA, EXAMES_COMPLEMENTARES, TRADUCOES_TUTOR } from './constants';
 
+export function extrairNumeroMedida(v?: string): string {
+  if (!v) return '';
+  const trimmed = String(v).trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/(\d+(?:[.,]\d+)?)/);
+  if (
+    match &&
+    /^\s*(?:aprox\.?|cerca de|~)?\s*\d+(?:[.,]\d+)?\s*(?:mm\s*\/?\s*min|mmhg|mil[íi]metros(?:\s+de\s+merc[úu]rio)?)?\s*$/i.test(
+      trimmed
+    )
+  ) {
+    return match[1].replace(',', '.');
+  }
+  return trimmed;
+}
+
+function parseNumeroMedida(v?: string): number | null {
+  if (!v) return null;
+  const cleaned = extrairNumeroMedida(v);
+  if (!cleaned) return null;
+  const num = Number(cleaned.replace(',', '.'));
+  return isNaN(num) ? null : num;
+}
+
 export function interpretSchirmer(v?: string): string {
-  if (!v || isNaN(Number(v))) return '';
-  return Number(v) < 15 ? 'Baixa produção lacrimal' : 'Normal';
+  const num = parseNumeroMedida(v);
+  if (num === null) return '';
+  return num < 15 ? 'Baixa produção lacrimal' : 'Normal';
 }
 
 export function interpretPio(v?: string): string {
-  if (!v || isNaN(Number(v))) return '';
-  const num = Number(v);
+  const num = parseNumeroMedida(v);
+  if (num === null) return '';
   if (num < 11) return 'Hipotonia';
   if (num > 25) return 'Hipertensão ocular';
   return 'Normal';
+}
+
+function coletarTratamentosFallbackDeTopicos(consulta?: ConsultaSummary | null): string[] {
+  if (!consulta?.topicos?.length) return [];
+  const itens: string[] = [];
+  for (const tp of consulta.topicos) {
+    if (!/tratamento|prescri|medica|terap/i.test(tp.titulo || '')) continue;
+    for (const raw of tp.itens || []) {
+      const texto = String(raw || '').trim();
+      if (!texto) continue;
+      if (/\b(nenhum|sem tratamento|não foi prescrito|nao foi prescrito|sem prescri|sem medica)/i.test(texto)) {
+        continue;
+      }
+      itens.push(texto);
+    }
+  }
+  return itens;
 }
 
 export function traduzirTermo(texto: string): string {
@@ -310,7 +352,8 @@ export function gerarRelatorioTutorHTML(
   tratamentoOral?: string,
   tratamentoOD?: string,
   tratamentoOE?: string,
-  retornoOuAlta?: string
+  retornoOuAlta?: string,
+  consulta?: ConsultaSummary | null
 ): string {
   let html = `
     <div style="font-family:'Segoe UI',Arial,sans-serif;max-width:900px;margin:0 auto;padding:24px;color:#1e293b;background:#ffffff;">
@@ -342,19 +385,23 @@ export function gerarRelatorioTutorHTML(
     if (schirmer || pio) {
       h += `<div style="margin-bottom:12px;font-size:14px;font-weight:600;color:#334155;">Testes Realizados:</div>`;
       if (schirmer) {
+        const valSchirmer = extrairNumeroMedida(schirmer);
         const r = interpretSchirmer(schirmer);
         const cor = r === 'Normal' ? '#059669' : '#dc2626';
+        const sufixoUnidade = /mm/i.test(valSchirmer) ? '' : ' mm/min';
         h += `<div style="padding:10px 14px;background:#f0fdf4;border-radius:8px;margin-bottom:8px;font-size:13px;border:1px solid #bbf7d0;">
-          <strong>Teste de Lágrima (Schirmer):</strong> ${schirmer} mm/min
-          <span style="color:${cor};font-weight:bold;margin-left:6px;"> - ${r === 'Normal' ? '✓ Normal' : '⚠ ' + r}</span>
+          <strong>Teste de Lágrima (Schirmer):</strong> ${valSchirmer}${sufixoUnidade}
+          ${r ? `<span style="color:${cor};font-weight:bold;margin-left:6px;"> - ${r === 'Normal' ? '✓ Normal' : '⚠ ' + r}</span>` : ''}
         </div>`;
       }
       if (pio) {
+        const valPio = extrairNumeroMedida(pio);
         const r = interpretPio(pio);
         const cor = r === 'Normal' ? '#059669' : '#dc2626';
+        const sufixoUnidade = /mmhg/i.test(valPio) ? '' : ' mmHg';
         h += `<div style="padding:10px 14px;background:#f0fdf4;border-radius:8px;margin-bottom:8px;font-size:13px;border:1px solid #bbf7d0;">
-          <strong>Pressão Ocular (PIO):</strong> ${pio} mmHg
-          <span style="color:${cor};font-weight:bold;margin-left:6px;"> - ${r === 'Normal' ? '✓ Normal' : '⚠ ' + r}</span>
+          <strong>Pressão Ocular (PIO):</strong> ${valPio}${sufixoUnidade}
+          ${r ? `<span style="color:${cor};font-weight:bold;margin-left:6px;"> - ${r === 'Normal' ? '✓ Normal' : '⚠ ' + r}</span>` : ''}
         </div>`;
       }
     }
@@ -387,24 +434,41 @@ export function gerarRelatorioTutorHTML(
   html += blocoOlho('Olho Direito (OD)', examsOD, examsOD.schirmer, examsOD.pio);
   html += blocoOlho('Olho Esquerdo (OE)', examsOE, examsOE.schirmer, examsOE.pio);
 
-  // Formatação do Tratamento para o resumo
+  // Formatação do Tratamento para o resumo (com fallback seguro para dados da consulta)
+  const oralFinal = (tratamentoOral || consulta?.tratamentoOral || '').trim();
+  const odFinal = (tratamentoOD || consulta?.tratamentoOD || '').trim();
+  const oeFinal = (tratamentoOE || consulta?.tratamentoOE || '').trim();
+
   const linhasTrat: string[] = [];
-  if (tratamentoOral && tratamentoOral.trim()) {
-    linhasTrat.push(`<li><strong>Uso Oral:</strong> ${tratamentoOral.trim().replace(/\n/g, '; ')}</li>`);
+  if (oralFinal) {
+    linhasTrat.push(`<li><strong>Uso Oral:</strong> ${oralFinal.replace(/\n/g, '; ')}</li>`);
   }
-  if (tratamentoOD && tratamentoOD.trim()) {
-    linhasTrat.push(`<li><strong>Olho Direito (OD):</strong> ${tratamentoOD.trim().replace(/\n/g, '; ')}</li>`);
+  if (odFinal && oeFinal && odFinal.toLowerCase() === oeFinal.toLowerCase()) {
+    linhasTrat.push(`<li><strong>Ambos os Olhos (AO):</strong> ${odFinal.replace(/\n/g, '; ')}</li>`);
+  } else {
+    if (odFinal) {
+      linhasTrat.push(`<li><strong>Olho Direito (OD):</strong> ${odFinal.replace(/\n/g, '; ')}</li>`);
+    }
+    if (oeFinal) {
+      linhasTrat.push(`<li><strong>Olho Esquerdo (OE):</strong> ${oeFinal.replace(/\n/g, '; ')}</li>`);
+    }
   }
-  if (tratamentoOE && tratamentoOE.trim()) {
-    linhasTrat.push(`<li><strong>Olho Esquerdo (OE):</strong> ${tratamentoOE.trim().replace(/\n/g, '; ')}</li>`);
+  if (linhasTrat.length === 0) {
+    const fallbackItens = coletarTratamentosFallbackDeTopicos(consulta);
+    fallbackItens.forEach((it) => {
+      linhasTrat.push(`<li>${it}</li>`);
+    });
   }
+
   const blocoTratamento = linhasTrat.length > 0
     ? `<ul style="margin:6px 0 0 18px;padding:0;line-height:1.7;">${linhasTrat.join('')}</ul>`
     : `<p style="margin:4px 0 0 0;color:#64748b;font-style:italic;">Nenhum medicamento específico prescrito no momento.</p>`;
 
   const textoRetorno = (retornoOuAlta && retornoOuAlta.trim())
     ? retornoOuAlta.trim()
-    : 'Retorno caso observe qualquer piora, desconforto ou secreção ocular. Seguir as orientações recomendadas.';
+    : (consulta?.retornoOuAlta && consulta.retornoOuAlta.trim())
+      ? consulta.retornoOuAlta.trim()
+      : 'Retorno caso observe qualquer piora, desconforto ou secreção ocular. Seguir as orientações recomendadas.';
 
   html += `
       <!-- RESUMO DO ATENDIMENTO -->
@@ -475,13 +539,17 @@ export function gerarRelatorioProntuario(
 
   function listarAlteracoes(label: string, exame: EyeExamData, schirmer?: string, pio?: string) {
     const bloco: string[] = [];
-    if (schirmer) {
+    if (schirmer && schirmer.trim()) {
+      const valSchirmer = extrairNumeroMedida(schirmer);
       const r = interpretSchirmer(schirmer);
-      if (r !== 'Normal') bloco.push(`- Schirmer: ${schirmer} mm/min (${r})`);
+      const sufixoUnidade = /mm/i.test(valSchirmer) ? '' : ' mm/min';
+      bloco.push(`- Schirmer: ${valSchirmer}${sufixoUnidade}${r ? ` (${r})` : ''}`);
     }
-    if (pio) {
+    if (pio && pio.trim()) {
+      const valPio = extrairNumeroMedida(pio);
       const r = interpretPio(pio);
-      if (r !== 'Normal') bloco.push(`- PIO: ${pio} mmHg (${r})`);
+      const sufixoUnidade = /mmhg/i.test(valPio) ? '' : ' mmHg';
+      bloco.push(`- PIO (Pressão Intraocular): ${valPio}${sufixoUnidade}${r ? ` (${r})` : ''}`);
     }
     ESTRUTURAS.forEach((est) => {
       const v = exame[est.key];
@@ -537,18 +605,34 @@ export function gerarRelatorioProntuario(
   linhas.push('');
 
   linhas.push('TRATAMENTO INSTITUÍDO:');
+  const oralFinal = (tratamentoOral || consulta?.tratamentoOral || '').trim();
+  const odFinal = (tratamentoOD || consulta?.tratamentoOD || '').trim();
+  const oeFinal = (tratamentoOE || consulta?.tratamentoOE || '').trim();
+
   let temTrat = false;
-  if (tratamentoOral && tratamentoOral.trim()) {
-    linhas.push(`• Uso Oral: ${tratamentoOral.trim().replace(/\n/g, ' / ')}`);
+  if (oralFinal) {
+    linhas.push(`• Uso Oral: ${oralFinal.replace(/\n/g, ' / ')}`);
     temTrat = true;
   }
-  if (tratamentoOD && tratamentoOD.trim()) {
-    linhas.push(`• Olho Direito (OD): ${tratamentoOD.trim().replace(/\n/g, ' / ')}`);
+  if (odFinal && oeFinal && odFinal.toLowerCase() === oeFinal.toLowerCase()) {
+    linhas.push(`• Ambos os Olhos (AO): ${odFinal.replace(/\n/g, ' / ')}`);
     temTrat = true;
+  } else {
+    if (odFinal) {
+      linhas.push(`• Olho Direito (OD): ${odFinal.replace(/\n/g, ' / ')}`);
+      temTrat = true;
+    }
+    if (oeFinal) {
+      linhas.push(`• Olho Esquerdo (OE): ${oeFinal.replace(/\n/g, ' / ')}`);
+      temTrat = true;
+    }
   }
-  if (tratamentoOE && tratamentoOE.trim()) {
-    linhas.push(`• Olho Esquerdo (OE): ${tratamentoOE.trim().replace(/\n/g, ' / ')}`);
-    temTrat = true;
+  if (!temTrat) {
+    const fallbackItens = coletarTratamentosFallbackDeTopicos(consulta);
+    if (fallbackItens.length > 0) {
+      fallbackItens.forEach((it) => linhas.push(`• ${it}`));
+      temTrat = true;
+    }
   }
   if (!temTrat) {
     linhas.push('• Nenhum tratamento medicamentoso prescrito nesta data.');
@@ -557,7 +641,9 @@ export function gerarRelatorioProntuario(
 
   const condutaFinal = (retornoOuAlta && retornoOuAlta.trim())
     ? retornoOuAlta.trim()
-    : 'Retorno caso necessário / a critério clínico';
+    : (consulta?.retornoOuAlta && consulta.retornoOuAlta.trim())
+      ? consulta.retornoOuAlta.trim()
+      : 'Retorno caso necessário / a critério clínico';
   linhas.push(`RETORNO OU ALTA MÉDICA: ${condutaFinal}`);
   linhas.push('=================================================');
   linhas.push('');

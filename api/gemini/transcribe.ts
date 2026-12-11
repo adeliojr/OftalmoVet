@@ -6,13 +6,20 @@ export const config = {
 
 const MODELOS_TRANSCRICAO = [
   'gemini-3.5-transcribe',
-  'gemini-3.5-flash',
+  'gemini-3.8-flash',
+  'gemini-flash-latest',
   'gemini-3.1-flash-lite',
 ];
 
 const PROMPT_TRANSCRICAO_FALLBACK = `Você é um transcritor médico especializado em oftalmologia veterinária no Brasil.
-Transcreva fielmente o áudio desta consulta em português do Brasil, preservando termos técnicos (como OD, OE, AO, Schirmer, PIO, fluoresceína, úlcera de córnea, uveíte, catarata, colírios, posologias e doses).
+Transcreva fielmente o áudio desta consulta em português do Brasil, preservando TODOS os termos técnicos, números e medidas (especialmente pressão intraocular, PIO, tonometria, TonoVet, TonoPen, valores em mmHg, teste de Schirmer, mm/min, OD, OE, AO, olho direito, olho esquerdo, ambos os olhos, fluoresceína, rosa bengala, fenilefrina, úlcera de córnea, uveíte, catarata, glaucoma, nomes de colírios, pomadas, medicamentos orais, concentrações, posologias, doses e prazos de retorno).
 Retorne apenas a transcrição limpa e pontuada do que foi falado, sem comentários extras. Se não houver fala audível, retorne uma string vazia.`;
+
+function sanitizeGeminiKey(raw?: string): string {
+  const k = (raw || '').trim();
+  if (!k || k.startsWith('sk-') || k === 'MY_GEMINI_API_KEY') return '';
+  return k;
+}
 
 export default async function handler(req: any, res: any) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -33,31 +40,37 @@ export default async function handler(req: any, res: any) {
   try {
     const { audioBase64, mimeType } = req.body || {};
 
-    const userKey =
+    const userKey = sanitizeGeminiKey(
       (req.headers['x-goog-api-key'] as string) ||
-      (req.headers['x-api-key'] as string) ||
-      '';
+        (req.headers['x-api-key'] as string) ||
+        ''
+    );
     const authHeader = (req.headers['authorization'] as string) || '';
-    const bearerKey = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const bearerKey = sanitizeGeminiKey(
+      authHeader.startsWith('Bearer ') ? authHeader.slice(7) : ''
+    );
+    const serverKey = sanitizeGeminiKey(process.env.GEMINI_API_KEY);
 
-    const apiKey =
-      (userKey && userKey.trim()) ||
-      bearerKey ||
-      process.env.GEMINI_API_KEY;
+    const apiKey = userKey || bearerKey || serverKey;
 
     if (!audioBase64) {
       return res.status(400).json({ error: 'Nenhum áudio enviado para transcrição.' });
     }
 
-    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    if (!apiKey) {
       return res.status(401).json({
-        error: 'Chave GEMINI_API_KEY não configurada no servidor Vercel.',
+        error: 'Chave GEMINI_API_KEY não configurada no servidor.',
       });
     }
 
     const cleanBase64 = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
     const rawMime = mimeType ? mimeType.split(';')[0].trim().toLowerCase() : 'audio/mp3';
-    const cleanMime = rawMime === 'audio/mpeg' ? 'audio/mp3' : rawMime;
+    const cleanMime =
+      rawMime === 'audio/mpeg'
+        ? 'audio/mp3'
+        : rawMime === 'audio/x-m4a' || rawMime === 'audio/m4a'
+          ? 'audio/mp4'
+          : rawMime;
 
     const ai = new GoogleGenAI({
       apiKey,
@@ -110,7 +123,10 @@ export default async function handler(req: any, res: any) {
       throw lastError;
     }
 
-    const text = typeof response?.text === 'string' ? response.text.trim() : '';
+    let text = typeof response?.text === 'string' ? response.text.trim() : '';
+    if (/^\[?(sil[êe]ncio|sem fala|inaud[íi]vel)\]?\.?$/i.test(text)) {
+      text = '';
+    }
 
     return res.status(200).json({
       text,

@@ -57,6 +57,6 @@ export const PROMPT_PADRAO =
   'Faça um resumo objetivo da consulta, destacando queixa, achados, diagnóstico, tratamento e orientações dadas ao tutor, além de qualquer assunto que valha lembrar no retorno.';
 
 export const CFG_KEY = 'hva_gemini_cfg_v2';
-export const MODELO_PADRAO = 'gemini-3.5-flash';
+export const MODELO_PADRAO = 'gemini-3.8-flash';
 export const RASCUNHO_KEY = 'hva_gemini_rascunho_v1';
 export const SEGMENTO_MS = 5 * 60 * 1000;

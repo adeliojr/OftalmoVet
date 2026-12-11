@@ -81,9 +81,14 @@ export const RecordingSection: React.FC<RecordingSectionProps> = ({
       const v = localStorage.getItem(CFG_KEY);
       const parsed = v ? JSON.parse(v) : null;
       if (parsed) {
+        const modeloSalvo = String(parsed.modelo || '').trim();
+        const modeloValido =
+          modeloSalvo && !/^gemini-(1\.|2\.|3\.5-flash|3\.7-flash)/i.test(modeloSalvo)
+            ? modeloSalvo
+            : MODELO_PADRAO;
         return {
           chave: parsed.chave || '',
-          modelo: parsed.modelo && parsed.modelo !== 'gemini-3.8-flash' ? parsed.modelo : MODELO_PADRAO,
+          modelo: modeloValido,
           prompt: parsed.prompt || PROMPT_PADRAO,
         };
       }

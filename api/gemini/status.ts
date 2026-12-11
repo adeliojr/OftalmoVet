@@ -14,7 +14,7 @@ export default function handler(req: any, res: any) {
   const hasServerKey = !!(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY');
   return res.status(200).json({
     hasServerKey,
-    defaultModel: 'gemini-3.5-flash',
+    defaultModel: 'gemini-3.8-flash',
     transcribeModel: 'gemini-3.5-transcribe',
   });
 }

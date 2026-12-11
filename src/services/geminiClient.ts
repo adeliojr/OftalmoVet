@@ -1,10 +1,125 @@
-import { ConsultaSummary, GeminiConfig, Patient } from '../types';
+import {
+  ComplementaryExamData,
+  ConsultaSummary,
+  EyeExamData,
+  GeminiConfig,
+  Patient,
+  TopicItem,
+} from '../types';
 import { converterParaMp3Browser, WavChunk } from '../utils/audioEncoder';
+import { blobParaBase64 } from '../utils/formatters';
+
+function buildGeminiHeaders(chave?: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  const cleanKey = (chave || '').trim();
+  if (cleanKey && !cleanKey.startsWith('sk-') && cleanKey !== 'MY_GEMINI_API_KEY') {
+    headers['x-goog-api-key'] = cleanKey;
+  }
+  return headers;
+}
+
+function normalizarMimeAudio(mime?: string): string {
+  const clean = String(mime || '').split(';')[0].trim().toLowerCase();
+  if (!clean) return 'audio/webm';
+  if (clean === 'audio/mpeg') return 'audio/mp3';
+  if (clean === 'audio/x-m4a' || clean === 'audio/m4a' || clean === 'video/mp4') return 'audio/mp4';
+  return clean;
+}
+
+function limparObjetoStrings<T extends Record<string, any>>(obj: any): Partial<T> | undefined {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const limpo: Record<string, string> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (typeof v === 'string' && v.trim()) {
+      limpo[k] = v.trim();
+    }
+  }
+  return Object.keys(limpo).length > 0 ? (limpo as Partial<T>) : undefined;
+}
+
+function limparValorNumericoMedida(v?: string): string | undefined {
+  if (!v || typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  if (!trimmed) return undefined;
+  const match = trimmed.match(/(\d+(?:[.,]\d+)?)/);
+  if (match && /^\s*(?:aprox\.?|cerca de|~)?\s*\d+(?:[.,]\d+)?\s*(?:mm\s*\/?\s*min|mmhg|mil[íi]metros(?:\s+de\s+merc[úu]rio)?)?\s*$/i.test(trimmed)) {
+    return match[1].replace(',', '.');
+  }
+  return trimmed;
+}
+
+function limparExameOlho(obj: any): Partial<EyeExamData> | undefined {
+  const base = limparObjetoStrings<EyeExamData>(obj);
+  if (!base) return undefined;
+  if (base.pio) base.pio = limparValorNumericoMedida(base.pio) || base.pio;
+  if (base.schirmer) base.schirmer = limparValorNumericoMedida(base.schirmer) || base.schirmer;
+  return base;
+}
+
+function extrairTratamentosDeTopicos(topicos: TopicItem[]): {
+  oral: string;
+  od: string;
+  oe: string;
+} {
+  const oral: string[] = [];
+  const od: string[] = [];
+  const oe: string[] = [];
+
+  const topicosTrat = topicos.filter((t) =>
+    /tratamento|prescri|medica|terap/i.test(t.titulo || '')
+  );
+
+  for (const tp of topicosTrat) {
+    for (const rawItem of tp.itens || []) {
+      const item = String(rawItem || '').trim();
+      if (!item) continue;
+      if (/\b(nenhum|sem tratamento|não foi prescrito|nao foi prescrito|sem prescri|sem medica)/i.test(item)) {
+        continue;
+      }
+      if (/^colar\s+(elizabetano|protetor)/i.test(item)) {
+        continue;
+      }
+
+      const lower = item.toLowerCase();
+      const ehOral = /\b(oral|via oral|\bvo\b|comprimid|c[áa]psul|xarope|suspens[ãa]o oral|gotas orais)\b/i.test(lower);
+      const mencionaOD = /\b(od|olho direito|olhos direitos)\b/i.test(lower);
+      const mencionaOE = /\b(oe|olho esquerdo|olhos esquerdos)\b/i.test(lower);
+      const mencionaAmbos = /\b(ao|ambos os olhos|nos dois olhos|dois olhos|bilateral|em ambos)\b/i.test(lower);
+
+      if (ehOral && !mencionaOD && !mencionaOE && !mencionaAmbos) {
+        oral.push(item);
+      } else if (mencionaAmbos) {
+        od.push(item);
+        oe.push(item);
+      } else if (mencionaOD && !mencionaOE) {
+        od.push(item);
+      } else if (mencionaOE && !mencionaOD) {
+        oe.push(item);
+      } else if (mencionaOD && mencionaOE) {
+        od.push(item);
+        oe.push(item);
+      } else if (/\b(col[íi]rio|pomada|gel oft|lubrificante|gota|gotas|oft[áa]lmic|soro fisiol[óo]gico|limpeza ocular)\b/i.test(lower)) {
+        od.push(item);
+        oe.push(item);
+      } else {
+        oral.push(item);
+      }
+    }
+  }
+
+  return {
+    oral: oral.join('\n'),
+    od: od.join('\n'),
+    oe: oe.join('\n'),
+  };
+}
 
 export async function checkGeminiStatus(): Promise<{
   hasServerKey: boolean;
-  hasDeepSeekKey?: boolean;
   defaultModel: string;
+  transcribeModel?: string;
 }> {
   try {
     const res = await fetch('/api/gemini/status');
@@ -14,12 +129,12 @@ export async function checkGeminiStatus(): Promise<{
   } catch (e) {
     // offline or static fallback
   }
-  return { hasServerKey: false, hasDeepSeekKey: false, defaultModel: 'gemini-3.8-flash' };
+  return { hasServerKey: false, defaultModel: 'gemini-3.8-flash' };
 }
 
 export async function transcreverAudio(
   audioBase64: string,
-  mimeType = 'audio/wav',
+  mimeType = 'audio/mp3',
   cfg: GeminiConfig
 ): Promise<string> {
   const delays = [0, 2000, 5000];
@@ -31,48 +146,37 @@ export async function transcreverAudio(
     }
 
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      if (cfg.chave && cfg.chave.trim().startsWith('sk-')) {
-        headers['x-deepseek-api-key'] = cfg.chave.trim();
-      }
-
       const res = await fetch('/api/gemini/transcribe', {
         method: 'POST',
-        headers,
+        headers: buildGeminiHeaders(cfg.chave),
         body: JSON.stringify({
           audioBase64,
-          mimeType: mimeType || 'audio/wav',
+          mimeType: normalizarMimeAudio(mimeType),
           model: cfg.modelo || 'gemini-3.8-flash',
         }),
       });
 
       if (res.ok) {
         const data = await res.json();
-        return data.text || '';
+        return String(data.text || '').trim();
       }
 
       const data = await res.json().catch(() => ({}));
       const erroMsg = data.error || `Falha na transcrição (HTTP ${res.status})`;
 
-      // Se for 400, 401, 402 ou 403, interrompe retries imediatamente
-      if (res.status === 400 || res.status === 401 || res.status === 402 || res.status === 403) {
-        if (res.status === 402) {
-          throw new Error('Saldo insuficiente na conta da DeepSeek API (erro 402). Adicione créditos na plataforma DeepSeek.');
-        }
+      if (res.status === 413) {
+        throw new Error('Áudio muito grande para envio. Grave em blocos mais curtos ou envie um arquivo menor que 3,2 MB.');
+      }
+
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
         throw new Error(erroMsg);
       }
 
       ultimoErro = new Error(erroMsg);
     } catch (err: any) {
-      const msg = err.message || '';
+      const msg = String(err?.message || '');
       if (
-        msg.includes('400') ||
-        msg.includes('401') ||
-        msg.includes('402') ||
-        msg.includes('403') ||
-        /Insufficient Balance|Saldo insuficiente/i.test(msg)
+        /400|401|403|413|muito grande|Chave GEMINI_API_KEY|API_KEY_INVALID/i.test(msg)
       ) {
         throw err;
       }
@@ -81,6 +185,23 @@ export async function transcreverAudio(
   }
 
   throw ultimoErro || new Error('Falha na transcrição após 3 tentativas.');
+}
+
+export async function transcreverBlobDireto(
+  blob: Blob,
+  cfg: GeminiConfig
+): Promise<string> {
+  if (!blob || blob.size === 0) {
+    return '';
+  }
+
+  const audioBase64 = await blobParaBase64(blob);
+  if (!audioBase64) {
+    return '';
+  }
+
+  const mimeType = normalizarMimeAudio(blob.type || 'audio/webm');
+  return await transcreverAudio(audioBase64, mimeType, cfg);
 }
 
 export async function transcreverBlocosWav(
@@ -108,16 +229,9 @@ export async function resumirConsulta(
   patient: Patient,
   cfg: GeminiConfig
 ): Promise<ConsultaSummary> {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (cfg.chave && cfg.chave.trim()) {
-    headers['x-goog-api-key'] = cfg.chave.trim();
-  }
-
   const res = await fetch('/api/gemini/summarize', {
     method: 'POST',
-    headers,
+    headers: buildGeminiHeaders(cfg.chave),
     body: JSON.stringify({
       transcription: transcricao,
       patient,
@@ -132,7 +246,7 @@ export async function resumirConsulta(
   }
 
   const r = await res.json();
-  const topicos = Array.isArray(r.topicos)
+  const topicos: TopicItem[] = Array.isArray(r.topicos)
     ? r.topicos
         .filter((t: any) => t && t.titulo)
         .map((t: any) => ({
@@ -141,16 +255,38 @@ export async function resumirConsulta(
         }))
     : [];
 
+  let tratamentoOral = String(r.tratamento_oral || '').trim();
+  let tratamentoOD = String(r.tratamento_topico_od || '').trim();
+  let tratamentoOE = String(r.tratamento_topico_oe || '').trim();
+
+  // Garantia de segurança: se a IA listou tratamento nos tópicos mas deixou os campos estruturados vazios,
+  // recupera automaticamente para que o tratamento nunca suma do Resumo do Atendimento.
+  if (!tratamentoOral && !tratamentoOD && !tratamentoOE && topicos.length > 0) {
+    const fallbackTrat = extrairTratamentosDeTopicos(topicos);
+    tratamentoOral = fallbackTrat.oral;
+    tratamentoOD = fallbackTrat.od;
+    tratamentoOE = fallbackTrat.oe;
+  }
+
+  const pacienteExtraido = limparObjetoStrings<Patient>(r.paciente_extraido);
+  const exameOD = limparExameOlho(r.exame_od);
+  const exameOE = limparExameOlho(r.exame_oe);
+  const examesComplementares = limparObjetoStrings<ComplementaryExamData>(r.exames_complementares);
+
   return {
     resumo: String(r.resumo || ''),
     topicos,
     transcricao,
     queixa: String(r.queixa_principal || ''),
     diagnostico: String(r.diagnostico || ''),
-    tratamentoOral: String(r.tratamento_oral || ''),
-    tratamentoOD: String(r.tratamento_topico_od || ''),
-    tratamentoOE: String(r.tratamento_topico_oe || ''),
+    tratamentoOral,
+    tratamentoOD,
+    tratamentoOE,
     retornoOuAlta: String(r.retorno_ou_alta || ''),
+    pacienteExtraido,
+    exameOD,
+    exameOE,
+    examesComplementares,
     geradoEm: new Date().toLocaleString('pt-BR'),
   };
 }
